@@ -1,0 +1,1260 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+// ============================================================
+// DATA HELPERS
+// ============================================================
+const LS = {
+  get: (k) => { try { return JSON.parse(localStorage.getItem(k)) || null; } catch { return null; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+};
+
+const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+const today = () => new Date().toISOString().slice(0, 10);
+const fmtDate = (d) => new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+const fmtTime = (d) => new Date(d).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+
+const INIT = {
+  inventory: [],
+  customers: [],
+  transactions: [],
+  returns: [],
+  settings: { shopName: "My Shop", currency: "₹" },
+};
+
+function useStore() {
+  const [inventory, setInventoryRaw] = useState(() => LS.get("inv_inventory") || []);
+  const [customers, setCustomersRaw] = useState(() => LS.get("inv_customers") || []);
+  const [transactions, setTransactionsRaw] = useState(() => LS.get("inv_transactions") || []);
+  const [returns, setReturnsRaw] = useState(() => LS.get("inv_returns") || []);
+  const [settings, setSettingsRaw] = useState(() => LS.get("inv_settings") || INIT.settings);
+
+  const persist = (key, setter) => (val) => {
+    const v = typeof val === "function" ? val(null) : val;
+    setter((prev) => {
+      const next = typeof val === "function" ? val(prev) : val;
+      LS.set(key, next);
+      return next;
+    });
+  };
+
+  const setInventory = useCallback((val) => {
+    setInventoryRaw((prev) => {
+      const next = typeof val === "function" ? val(prev) : val;
+      LS.set("inv_inventory", next);
+      return next;
+    });
+  }, []);
+  const setCustomers = useCallback((val) => {
+    setCustomersRaw((prev) => {
+      const next = typeof val === "function" ? val(prev) : val;
+      LS.set("inv_customers", next);
+      return next;
+    });
+  }, []);
+  const setTransactions = useCallback((val) => {
+    setTransactionsRaw((prev) => {
+      const next = typeof val === "function" ? val(prev) : val;
+      LS.set("inv_transactions", next);
+      return next;
+    });
+  }, []);
+  const setReturns = useCallback((val) => {
+    setReturnsRaw((prev) => {
+      const next = typeof val === "function" ? val(prev) : val;
+      LS.set("inv_returns", next);
+      return next;
+    });
+  }, []);
+  const setSettings = useCallback((val) => {
+    setSettingsRaw((prev) => {
+      const next = typeof val === "function" ? val(prev) : val;
+      LS.set("inv_settings", next);
+      return next;
+    });
+  }, []);
+
+  return { inventory, setInventory, customers, setCustomers, transactions, setTransactions, returns, setReturns, settings, setSettings };
+}
+
+// ============================================================
+// PDF EXPORT
+// ============================================================
+async function loadJsPDF() {
+  if (window.jsPDF) return window.jsPDF;
+  await new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+  await new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js";
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+  return window.jspdf?.jsPDF || window.jsPDF;
+}
+
+async function exportPDF({ shopName, currency, title, subtitle, columns, rows, summary }) {
+  const JsPDF = await loadJsPDF();
+  const doc = new JsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+
+  doc.setFontSize(18);
+  doc.setFont("helvetica", "bold");
+  doc.text(shopName, 105, 18, { align: "center" });
+
+  doc.setFontSize(13);
+  doc.setFont("helvetica", "normal");
+  doc.text(title, 105, 27, { align: "center" });
+
+  if (subtitle) {
+    doc.setFontSize(10);
+    doc.text(subtitle, 105, 34, { align: "center" });
+  }
+
+  doc.autoTable({
+    head: [columns],
+    body: rows,
+    startY: subtitle ? 40 : 34,
+    theme: "grid",
+    headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: "bold" },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    styles: { fontSize: 9, cellPadding: 3 },
+  });
+
+  const finalY = doc.lastAutoTable.finalY + 8;
+  if (summary) {
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "bold");
+    summary.forEach((line, i) => {
+      doc.text(line, 14, finalY + i * 6);
+    });
+  }
+
+  const pageH = doc.internal.pageSize.height;
+  doc.setFontSize(8);
+  doc.setFont("helvetica", "italic");
+  doc.setTextColor(150);
+  doc.text(`Generated on: ${new Date().toLocaleString("en-IN")}`, 105, pageH - 8, { align: "center" });
+
+  doc.save(`${title.replace(/\s+/g, "_")}_${today()}.pdf`);
+}
+
+// ============================================================
+// TOAST
+// ============================================================
+function Toast({ toasts, remove }) {
+  return (
+    <div className="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-xs w-full pointer-events-none">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`pointer-events-auto px-4 py-3 rounded-xl shadow-2xl text-sm font-medium flex items-center gap-2 animate-slide-in
+            ${t.type === "success" ? "bg-emerald-500 text-white" : t.type === "error" ? "bg-red-500 text-white" : "bg-slate-700 text-white"}`}
+        >
+          <span>{t.type === "success" ? "✓" : t.type === "error" ? "✗" : "ℹ"}</span>
+          <span>{t.msg}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function useToast() {
+  const [toasts, setToasts] = useState([]);
+  const toast = useCallback((msg, type = "success") => {
+    const id = uid();
+    setToasts((p) => [...p, { id, msg, type }]);
+    setTimeout(() => setToasts((p) => p.filter((t) => t.id !== id)), 3000);
+  }, []);
+  return { toasts, toast };
+}
+
+// ============================================================
+// BARCODE SCANNER MODAL
+// ============================================================
+function ScannerModal({ onScan, onClose }) {
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const [manual, setManual] = useState("");
+  const [error, setError] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const readerRef = useRef(null);
+
+  useEffect(() => {
+    let stopped = false;
+    async function startScan() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        if (stopped) { stream.getTracks().forEach(t => t.stop()); return; }
+        streamRef.current = stream;
+        if (videoRef.current) videoRef.current.srcObject = stream;
+        setScanning(true);
+
+        // Use BarcodeDetector if available
+        if ("BarcodeDetector" in window) {
+          const detector = new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "code_128", "code_39", "qr_code", "upc_a", "upc_e"] });
+          readerRef.current = detector;
+          const scan = async () => {
+            if (stopped || !videoRef.current) return;
+            try {
+              const barcodes = await detector.detect(videoRef.current);
+              if (barcodes.length > 0) {
+                stop();
+                onScan(barcodes[0].rawValue);
+                return;
+              }
+            } catch {}
+            if (!stopped) requestAnimationFrame(scan);
+          };
+          videoRef.current?.addEventListener("playing", () => { if (!stopped) scan(); });
+        } else {
+          setError("Camera active. BarcodeDetector not supported — use manual entry below.");
+        }
+      } catch (e) {
+        setError("Camera access denied. Use manual entry.");
+      }
+    }
+
+    function stop() {
+      stopped = true;
+      if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
+      setScanning(false);
+    }
+
+    startScan();
+    return () => stop();
+  }, []);
+
+  const handleManual = () => {
+    if (manual.trim()) { onScan(manual.trim()); onClose(); }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/80 z-50 flex flex-col items-center justify-center p-4">
+      <div className="bg-slate-900 rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl">
+        <div className="flex items-center justify-between p-4 border-b border-slate-700">
+          <h3 className="text-white font-bold text-lg">Scan Barcode</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-2xl leading-none">×</button>
+        </div>
+        <div className="relative bg-black aspect-video">
+          <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="border-2 border-amber-400 w-48 h-24 rounded-lg opacity-70" />
+          </div>
+          {scanning && (
+            <div className="absolute top-2 right-2 bg-amber-400 text-black text-xs font-bold px-2 py-1 rounded-full animate-pulse">SCANNING</div>
+          )}
+        </div>
+        {error && <p className="text-amber-400 text-xs p-3 text-center">{error}</p>}
+        <div className="p-4 space-y-3">
+          <p className="text-slate-400 text-xs text-center">Or enter barcode manually</p>
+          <div className="flex gap-2">
+            <input
+              value={manual}
+              onChange={e => setManual(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && handleManual()}
+              placeholder="Enter barcode..."
+              className="flex-1 bg-slate-800 text-white rounded-lg px-3 py-2 text-sm border border-slate-600 focus:border-amber-400 outline-none"
+            />
+            <button onClick={handleManual} className="bg-amber-400 text-black px-4 py-2 rounded-lg text-sm font-bold hover:bg-amber-300">Go</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// CONFIRM DIALOG
+// ============================================================
+function Confirm({ msg, onYes, onNo }) {
+  return (
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+      <div className="bg-slate-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl">
+        <p className="text-white text-center mb-6">{msg}</p>
+        <div className="flex gap-3">
+          <button onClick={onNo} className="flex-1 py-2 rounded-xl bg-slate-700 text-slate-300 font-medium hover:bg-slate-600">Cancel</button>
+          <button onClick={onYes} className="flex-1 py-2 rounded-xl bg-red-500 text-white font-bold hover:bg-red-400">Confirm</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// SELL MODULE
+// ============================================================
+function SellModule({ store, toast }) {
+  const { inventory, setInventory, customers, setCustomers, transactions, setTransactions, settings } = store;
+  const [cart, setCart] = useState([]);
+  const [barcode, setBarcode] = useState("");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState("Cash");
+  const [showScanner, setShowScanner] = useState(false);
+  const [showCustDrop, setShowCustDrop] = useState(false);
+  const [newCustName, setNewCustName] = useState("");
+  const [newCustPhone, setNewCustPhone] = useState("");
+  const [addingCust, setAddingCust] = useState(false);
+  const cur = settings.currency;
+
+  const filteredCust = customers.filter(c =>
+    c.name.toLowerCase().includes(customerSearch.toLowerCase()) ||
+    (c.phone && c.phone.includes(customerSearch))
+  );
+
+  const addToCart = (code) => {
+    const item = inventory.find(i => i.barcode === code);
+    if (!item) { toast(`Item "${code}" not found in inventory`, "error"); return; }
+    if (item.quantity <= 0) { toast(`${item.name} is out of stock!`, "error"); return; }
+    const existing = cart.find(c => c.barcode === code);
+    if (existing) {
+      setCart(cart.map(c => c.barcode === code ? { ...c, qty: c.qty + 1 } : c));
+    } else {
+      setCart([...cart, { barcode: item.barcode, name: item.name, price: item.sellPrice, qty: 1, purchasePrice: item.purchasePrice }]);
+    }
+    setBarcode("");
+    toast(`${item.name} added to cart`);
+  };
+
+  const handleScan = (code) => { setShowScanner(false); addToCart(code); };
+  const handleBarcodeKey = (e) => { if (e.key === "Enter") { addToCart(barcode); } };
+
+  const updateCartItem = (barcode, field, value) => {
+    setCart(cart.map(c => c.barcode === barcode ? { ...c, [field]: field === "qty" ? Math.max(1, Number(value)) : Number(value) } : c));
+  };
+
+  const removeCartItem = (barcode) => setCart(cart.filter(c => c.barcode !== barcode));
+
+  const cartTotal = cart.reduce((sum, c) => sum + c.price * c.qty, 0);
+
+  const confirmSale = () => {
+    if (cart.length === 0) { toast("Cart is empty!", "error"); return; }
+    if (!selectedCustomer) { toast("Please select a customer", "error"); return; }
+    // Check stock
+    for (const item of cart) {
+      const inv = inventory.find(i => i.barcode === item.barcode);
+      if (!inv || inv.quantity < item.qty) { toast(`Insufficient stock for ${item.name}`, "error"); return; }
+    }
+    // Deduct stock
+    setInventory(prev => prev.map(inv => {
+      const ci = cart.find(c => c.barcode === inv.barcode);
+      return ci ? { ...inv, quantity: inv.quantity - ci.qty } : inv;
+    }));
+    // Save transaction
+    const txn = {
+      id: uid(), customerId: selectedCustomer.id, customerName: selectedCustomer.name,
+      items: cart.map(c => ({ ...c })), total: cartTotal, paymentMethod,
+      timestamp: new Date().toISOString(), date: today(),
+    };
+    setTransactions(prev => [txn, ...prev]);
+    toast(`Sale of ${cur}${cartTotal.toFixed(2)} confirmed!`);
+    setCart([]); setSelectedCustomer(null); setCustomerSearch(""); setPaymentMethod("Cash");
+  };
+
+  const addNewCustomer = () => {
+    if (!newCustName.trim()) { toast("Customer name required", "error"); return; }
+    const existing = customers.find(c => c.name.toLowerCase() === newCustName.trim().toLowerCase());
+    if (existing) { setSelectedCustomer(existing); setCustomerSearch(existing.name); setAddingCust(false); return; }
+    const cust = { id: uid(), name: newCustName.trim(), phone: newCustPhone.trim(), createdAt: new Date().toISOString() };
+    setCustomers(prev => [...prev, cust]);
+    setSelectedCustomer(cust); setCustomerSearch(cust.name);
+    setNewCustName(""); setNewCustPhone(""); setAddingCust(false);
+    toast("Customer added!");
+  };
+
+  return (
+    <div className="space-y-4 pb-24">
+      {showScanner && <ScannerModal onScan={handleScan} onClose={() => setShowScanner(false)} />}
+
+      {/* Barcode Input */}
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Add Item</h2>
+        <div className="flex gap-2">
+          <input
+            value={barcode} onChange={e => setBarcode(e.target.value)} onKeyDown={handleBarcodeKey}
+            placeholder="Scan or type barcode..."
+            className="flex-1 bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none"
+          />
+          <button onClick={() => setShowScanner(true)} className="bg-amber-400 text-black px-4 py-3 rounded-xl font-bold hover:bg-amber-300 text-lg">📷</button>
+          <button onClick={() => addToCart(barcode)} className="bg-emerald-500 text-white px-4 py-3 rounded-xl font-bold hover:bg-emerald-400 text-sm">Add</button>
+        </div>
+      </div>
+
+      {/* Customer */}
+      <div className="bg-slate-800 rounded-2xl p-4 relative">
+        <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Customer</h2>
+        {selectedCustomer ? (
+          <div className="flex items-center justify-between bg-slate-700 rounded-xl px-4 py-3">
+            <div>
+              <p className="text-white font-semibold">{selectedCustomer.name}</p>
+              {selectedCustomer.phone && <p className="text-slate-400 text-xs">{selectedCustomer.phone}</p>}
+            </div>
+            <button onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); }} className="text-slate-400 hover:text-red-400 text-xl">×</button>
+          </div>
+        ) : (
+          <div>
+            <input
+              value={customerSearch}
+              onChange={e => { setCustomerSearch(e.target.value); setShowCustDrop(true); }}
+              onFocus={() => setShowCustDrop(true)}
+              placeholder="Search customer..."
+              className="w-full bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none"
+            />
+            {showCustDrop && customerSearch && (
+              <div className="absolute left-4 right-4 bg-slate-700 rounded-xl mt-1 z-10 shadow-2xl border border-slate-600 max-h-40 overflow-y-auto">
+                {filteredCust.map(c => (
+                  <button key={c.id} onClick={() => { setSelectedCustomer(c); setCustomerSearch(c.name); setShowCustDrop(false); }}
+                    className="w-full text-left px-4 py-3 text-white hover:bg-slate-600 text-sm border-b border-slate-600 last:border-0">
+                    <span>{c.name}</span>{c.phone && <span className="text-slate-400 ml-2 text-xs">{c.phone}</span>}
+                  </button>
+                ))}
+                <button onClick={() => { setAddingCust(true); setShowCustDrop(false); }}
+                  className="w-full text-left px-4 py-3 text-amber-400 hover:bg-slate-600 text-sm font-semibold">+ Add new customer</button>
+              </div>
+            )}
+          </div>
+        )}
+        {addingCust && (
+          <div className="mt-3 space-y-2">
+            <input value={newCustName} onChange={e => setNewCustName(e.target.value)} placeholder="Customer name *"
+              className="w-full bg-slate-700 text-white rounded-xl px-4 py-2.5 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+            <input value={newCustPhone} onChange={e => setNewCustPhone(e.target.value)} placeholder="Phone (optional)"
+              className="w-full bg-slate-700 text-white rounded-xl px-4 py-2.5 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+            <div className="flex gap-2">
+              <button onClick={addNewCustomer} className="flex-1 bg-emerald-500 text-white py-2 rounded-xl text-sm font-bold hover:bg-emerald-400">Save Customer</button>
+              <button onClick={() => setAddingCust(false)} className="flex-1 bg-slate-600 text-white py-2 rounded-xl text-sm hover:bg-slate-500">Cancel</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Cart */}
+      {cart.length > 0 && (
+        <div className="bg-slate-800 rounded-2xl p-4">
+          <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Cart ({cart.length} items)</h2>
+          <div className="space-y-3">
+            {cart.map(item => (
+              <div key={item.barcode} className="bg-slate-700 rounded-xl p-3">
+                <div className="flex justify-between items-start mb-2">
+                  <div>
+                    <p className="text-white font-semibold text-sm">{item.name}</p>
+                    <p className="text-slate-400 text-xs">{item.barcode}</p>
+                  </div>
+                  <button onClick={() => removeCartItem(item.barcode)} className="text-red-400 hover:text-red-300 text-lg">×</button>
+                </div>
+                <div className="flex gap-2 items-center">
+                  <div className="flex-1">
+                    <label className="text-slate-400 text-xs">Qty</label>
+                    <input type="number" min="1" value={item.qty} onChange={e => updateCartItem(item.barcode, "qty", e.target.value)}
+                      className="w-full bg-slate-600 text-white rounded-lg px-2 py-1.5 text-sm mt-1 border border-slate-500 focus:border-amber-400 outline-none" />
+                  </div>
+                  <div className="flex-1">
+                    <label className="text-slate-400 text-xs">Price ({cur})</label>
+                    <input type="number" min="0" step="0.01" value={item.price} onChange={e => updateCartItem(item.barcode, "price", e.target.value)}
+                      className="w-full bg-slate-600 text-white rounded-lg px-2 py-1.5 text-sm mt-1 border border-slate-500 focus:border-amber-400 outline-none" />
+                  </div>
+                  <div className="flex-1 text-right">
+                    <label className="text-slate-400 text-xs">Total</label>
+                    <p className="text-amber-400 font-bold text-sm mt-1.5">{cur}{(item.price * item.qty).toFixed(2)}</p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Payment */}
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Payment Method</h2>
+        <div className="flex gap-2">
+          {["Cash", "Credit", "UPI"].map(m => (
+            <button key={m} onClick={() => setPaymentMethod(m)}
+              className={`flex-1 py-3 rounded-xl text-sm font-bold transition-all ${paymentMethod === m ? "bg-amber-400 text-black" : "bg-slate-700 text-slate-300 hover:bg-slate-600"}`}>
+              {m === "Cash" ? "💵 Cash" : m === "Credit" ? "💳 Credit" : "📱 UPI"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Summary + Confirm */}
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <div className="flex justify-between items-center mb-4">
+          <span className="text-slate-300 font-medium">Total Amount</span>
+          <span className="text-amber-400 text-2xl font-black">{cur}{cartTotal.toFixed(2)}</span>
+        </div>
+        <button onClick={confirmSale}
+          className="w-full bg-gradient-to-r from-amber-400 to-amber-500 text-black py-4 rounded-2xl text-lg font-black hover:from-amber-300 hover:to-amber-400 active:scale-95 transition-all shadow-lg shadow-amber-400/20">
+          ✓ Confirm Sale
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// STOCK MODULE
+// ============================================================
+function StockModule({ store, toast }) {
+  const { inventory, setInventory, settings } = store;
+  const [barcode, setBarcode] = useState("");
+  const [found, setFound] = useState(null);
+  const [addQty, setAddQty] = useState(1);
+  const [showScanner, setShowScanner] = useState(false);
+  const [newItem, setNewItem] = useState({ name: "", purchasePrice: "", sellPrice: "", quantity: "" });
+  const [mode, setMode] = useState("search"); // search | addNew | found
+  const [search, setSearch] = useState("");
+  const cur = settings.currency;
+
+  const lookupBarcode = (code) => {
+    const item = inventory.find(i => i.barcode === code);
+    setBarcode(code);
+    if (item) { setFound(item); setAddQty(1); setMode("found"); }
+    else { setFound(null); setMode("addNew"); setNewItem({ name: "", purchasePrice: "", sellPrice: "", quantity: "1" }); }
+  };
+
+  const addStock = () => {
+    setInventory(prev => prev.map(i => i.barcode === found.barcode ? { ...i, quantity: i.quantity + Number(addQty) } : i));
+    toast(`Added ${addQty} units to ${found.name}`);
+    setMode("search"); setBarcode(""); setFound(null);
+  };
+
+  const saveNewItem = () => {
+    if (!newItem.name || !newItem.sellPrice || !newItem.quantity) { toast("Fill all required fields", "error"); return; }
+    if (inventory.find(i => i.barcode === barcode)) { toast("Barcode already exists!", "error"); return; }
+    setInventory(prev => [...prev, {
+      id: uid(), barcode, name: newItem.name,
+      purchasePrice: Number(newItem.purchasePrice) || 0,
+      sellPrice: Number(newItem.sellPrice),
+      quantity: Number(newItem.quantity),
+      createdAt: new Date().toISOString(),
+    }]);
+    toast(`${newItem.name} added to inventory!`);
+    setMode("search"); setBarcode("");
+  };
+
+  const filtered = inventory.filter(i =>
+    i.name.toLowerCase().includes(search.toLowerCase()) || i.barcode.includes(search)
+  );
+
+  return (
+    <div className="space-y-4 pb-24">
+      {showScanner && <ScannerModal onScan={(c) => { setShowScanner(false); lookupBarcode(c); }} onClose={() => setShowScanner(false)} />}
+
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Add / Update Stock</h2>
+        <div className="flex gap-2 mb-3">
+          <input value={barcode} onChange={e => setBarcode(e.target.value)} onKeyDown={e => e.key === "Enter" && lookupBarcode(barcode)}
+            placeholder="Scan or type barcode..."
+            className="flex-1 bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+          <button onClick={() => setShowScanner(true)} className="bg-amber-400 text-black px-4 py-3 rounded-xl font-bold hover:bg-amber-300 text-lg">📷</button>
+          <button onClick={() => lookupBarcode(barcode)} className="bg-emerald-500 text-white px-4 py-3 rounded-xl font-bold hover:bg-emerald-400 text-sm">Look</button>
+        </div>
+
+        {mode === "found" && found && (
+          <div className="bg-slate-700 rounded-xl p-4 space-y-3">
+            <div className="flex justify-between">
+              <div>
+                <p className="text-white font-bold">{found.name}</p>
+                <p className="text-slate-400 text-xs">{found.barcode}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-amber-400 font-bold">{cur}{found.sellPrice}</p>
+                <p className="text-emerald-400 text-xs">Stock: {found.quantity}</p>
+              </div>
+            </div>
+            <div className="flex gap-2 items-center">
+              <label className="text-slate-400 text-sm">Add Qty:</label>
+              <input type="number" min="1" value={addQty} onChange={e => setAddQty(e.target.value)}
+                className="flex-1 bg-slate-600 text-white rounded-lg px-3 py-2 text-sm border border-slate-500 focus:border-amber-400 outline-none" />
+              <button onClick={addStock} className="bg-emerald-500 text-white px-4 py-2 rounded-lg font-bold hover:bg-emerald-400 text-sm">Add Stock</button>
+            </div>
+          </div>
+        )}
+
+        {mode === "addNew" && (
+          <div className="bg-slate-700 rounded-xl p-4 space-y-3">
+            <p className="text-amber-400 font-semibold text-sm">New Item — Barcode: {barcode}</p>
+            <input value={newItem.name} onChange={e => setNewItem({...newItem, name: e.target.value})} placeholder="Item Name *"
+              className="w-full bg-slate-600 text-white rounded-xl px-3 py-2.5 text-sm border border-slate-500 focus:border-amber-400 outline-none" />
+            <div className="flex gap-2">
+              <input type="number" value={newItem.purchasePrice} onChange={e => setNewItem({...newItem, purchasePrice: e.target.value})} placeholder={`Purchase Price (${cur})`}
+                className="flex-1 bg-slate-600 text-white rounded-xl px-3 py-2.5 text-sm border border-slate-500 focus:border-amber-400 outline-none" />
+              <input type="number" value={newItem.sellPrice} onChange={e => setNewItem({...newItem, sellPrice: e.target.value})} placeholder={`Sell Price (${cur}) *`}
+                className="flex-1 bg-slate-600 text-white rounded-xl px-3 py-2.5 text-sm border border-slate-500 focus:border-amber-400 outline-none" />
+            </div>
+            <input type="number" value={newItem.quantity} onChange={e => setNewItem({...newItem, quantity: e.target.value})} placeholder="Initial Quantity *"
+              className="w-full bg-slate-600 text-white rounded-xl px-3 py-2.5 text-sm border border-slate-500 focus:border-amber-400 outline-none" />
+            <div className="flex gap-2">
+              <button onClick={saveNewItem} className="flex-1 bg-amber-400 text-black py-2.5 rounded-xl font-bold hover:bg-amber-300 text-sm">Save Item</button>
+              <button onClick={() => { setMode("search"); setBarcode(""); }} className="flex-1 bg-slate-600 text-white py-2.5 rounded-xl text-sm hover:bg-slate-500">Cancel</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Inventory List */}
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Inventory ({inventory.length})</h2>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search items..."
+          className="w-full bg-slate-700 text-white rounded-xl px-4 py-2.5 text-sm border border-slate-600 focus:border-amber-400 outline-none mb-3" />
+        <div className="space-y-2 max-h-96 overflow-y-auto">
+          {filtered.length === 0 && <p className="text-slate-500 text-center py-4 text-sm">No items found</p>}
+          {filtered.map(item => (
+            <div key={item.id} className="bg-slate-700 rounded-xl p-3 flex justify-between items-center">
+              <div>
+                <p className="text-white font-semibold text-sm">{item.name}</p>
+                <p className="text-slate-400 text-xs">{item.barcode}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-amber-400 font-bold text-sm">{cur}{item.sellPrice}</p>
+                <p className={`text-xs font-semibold ${item.quantity <= 5 ? "text-red-400" : "text-emerald-400"}`}>
+                  Qty: {item.quantity}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// RETURNS MODULE
+// ============================================================
+function ReturnsModule({ store, toast }) {
+  const { inventory, setInventory, customers, transactions, setTransactions, returns, setReturns, settings } = store;
+  const [barcode, setBarcode] = useState("");
+  const [selectedCust, setSelectedCust] = useState(null);
+  const [custSearch, setCustSearch] = useState("");
+  const [showCustDrop, setShowCustDrop] = useState(false);
+  const [custPurchases, setCustPurchases] = useState([]);
+  const [returnQty, setReturnQty] = useState(1);
+  const [selectedTxn, setSelectedTxn] = useState(null);
+  const [showScanner, setShowScanner] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const cur = settings.currency;
+
+  const filteredCust = customers.filter(c =>
+    c.name.toLowerCase().includes(custSearch.toLowerCase())
+  );
+
+  useEffect(() => {
+    if (selectedCust && barcode) {
+      const purchases = transactions.filter(t =>
+        t.customerId === selectedCust.id &&
+        t.items.some(i => i.barcode === barcode)
+      );
+      setCustPurchases(purchases);
+      setSelectedTxn(null);
+    }
+  }, [selectedCust, barcode, transactions]);
+
+  const processReturn = () => {
+    if (!selectedTxn) { toast("Select a transaction to return", "error"); return; }
+    const txnItem = selectedTxn.items.find(i => i.barcode === barcode);
+    if (!txnItem) { toast("Item not in this transaction", "error"); return; }
+    if (returnQty > txnItem.qty) { toast(`Cannot return more than ${txnItem.qty} units`, "error"); return; }
+
+    // Restore stock
+    setInventory(prev => prev.map(i => i.barcode === barcode ? { ...i, quantity: i.quantity + Number(returnQty) } : i));
+
+    // Update transaction
+    setTransactions(prev => prev.map(t => {
+      if (t.id !== selectedTxn.id) return t;
+      const updatedItems = t.items.map(i => {
+        if (i.barcode !== barcode) return i;
+        return { ...i, qty: i.qty - Number(returnQty) };
+      }).filter(i => i.qty > 0);
+      const newTotal = updatedItems.reduce((s, i) => s + i.price * i.qty, 0);
+      return { ...t, items: updatedItems, total: newTotal };
+    }));
+
+    // Log return
+    const item = inventory.find(i => i.barcode === barcode);
+    setReturns(prev => [...prev, {
+      id: uid(), barcode, itemName: item?.name || barcode,
+      customerId: selectedCust.id, customerName: selectedCust.name,
+      transactionId: selectedTxn.id, qty: Number(returnQty),
+      price: txnItem.price, timestamp: new Date().toISOString(),
+    }]);
+
+    toast(`Return processed: ${returnQty} × ${item?.name}`);
+    setConfirm(false); setBarcode(""); setSelectedCust(null); setCustSearch(""); setCustPurchases([]); setSelectedTxn(null); setReturnQty(1);
+  };
+
+  return (
+    <div className="space-y-4 pb-24">
+      {showScanner && <ScannerModal onScan={(c) => { setBarcode(c); setShowScanner(false); }} onClose={() => setShowScanner(false)} />}
+      {confirm && <Confirm msg="Process this return? Stock will be restored." onYes={processReturn} onNo={() => setConfirm(false)} />}
+
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Return Product</h2>
+        <div className="flex gap-2 mb-3">
+          <input value={barcode} onChange={e => setBarcode(e.target.value)}
+            placeholder="Item barcode..."
+            className="flex-1 bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+          <button onClick={() => setShowScanner(true)} className="bg-amber-400 text-black px-4 py-3 rounded-xl font-bold text-lg">📷</button>
+        </div>
+
+        {/* Customer selector */}
+        <div className="relative">
+          {selectedCust ? (
+            <div className="flex items-center justify-between bg-slate-700 rounded-xl px-4 py-3 mb-3">
+              <p className="text-white font-semibold text-sm">{selectedCust.name}</p>
+              <button onClick={() => { setSelectedCust(null); setCustSearch(""); setCustPurchases([]); }} className="text-slate-400 hover:text-red-400 text-xl">×</button>
+            </div>
+          ) : (
+            <input value={custSearch} onChange={e => { setCustSearch(e.target.value); setShowCustDrop(true); }} onFocus={() => setShowCustDrop(true)}
+              placeholder="Search customer..."
+              className="w-full bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none mb-3" />
+          )}
+          {showCustDrop && !selectedCust && (
+            <div className="absolute left-0 right-0 bg-slate-700 rounded-xl z-10 shadow-2xl border border-slate-600 max-h-36 overflow-y-auto">
+              {filteredCust.map(c => (
+                <button key={c.id} onClick={() => { setSelectedCust(c); setCustSearch(c.name); setShowCustDrop(false); }}
+                  className="w-full text-left px-4 py-2.5 text-white hover:bg-slate-600 text-sm border-b border-slate-600 last:border-0">{c.name}</button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {custPurchases.length > 0 && (
+        <div className="bg-slate-800 rounded-2xl p-4">
+          <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Past Purchases</h2>
+          <div className="space-y-2">
+            {custPurchases.map(t => {
+              const item = t.items.find(i => i.barcode === barcode);
+              return (
+                <button key={t.id} onClick={() => { setSelectedTxn(t); setReturnQty(1); }}
+                  className={`w-full bg-slate-700 rounded-xl p-3 text-left transition-all ${selectedTxn?.id === t.id ? "border-2 border-amber-400" : "border border-slate-600"}`}>
+                  <div className="flex justify-between">
+                    <span className="text-white text-sm font-semibold">{fmtDate(t.timestamp)}</span>
+                    <span className="text-amber-400 text-sm">{cur}{item?.price} × {item?.qty}</span>
+                  </div>
+                  <p className="text-slate-400 text-xs mt-1">{t.paymentMethod} · {t.items.length} items</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {selectedTxn && (
+        <div className="bg-slate-800 rounded-2xl p-4">
+          <h2 className="text-amber-400 font-bold mb-3 text-sm uppercase tracking-wider">Return Quantity</h2>
+          <div className="flex gap-2 items-center">
+            <input type="number" min="1" value={returnQty} onChange={e => setReturnQty(e.target.value)}
+              className="flex-1 bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+            <button onClick={() => setConfirm(true)} className="bg-red-500 text-white px-6 py-3 rounded-xl font-bold hover:bg-red-400 text-sm">Process Return</button>
+          </div>
+        </div>
+      )}
+
+      {custPurchases.length === 0 && selectedCust && barcode && (
+        <div className="bg-slate-800 rounded-2xl p-6 text-center">
+          <p className="text-slate-400 text-sm">No purchases found for this item and customer.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// CUSTOMERS MODULE
+// ============================================================
+function CustomersModule({ store, toast }) {
+  const { customers, setCustomers, transactions, settings } = store;
+  const [selected, setSelected] = useState(null);
+  const [search, setSearch] = useState("");
+  const [addMode, setAddMode] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [confirm, setConfirm] = useState(null);
+  const cur = settings.currency;
+
+  const filtered = customers.filter(c =>
+    c.name.toLowerCase().includes(search.toLowerCase()) ||
+    (c.phone && c.phone.includes(search))
+  );
+
+  const getCustTotal = (cid) => transactions.filter(t => t.customerId === cid).reduce((s, t) => s + t.total, 0);
+  const getCustTxns = (cid) => transactions.filter(t => t.customerId === cid).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+
+  const addCustomer = () => {
+    if (!newName.trim()) { toast("Name required", "error"); return; }
+    const cust = { id: uid(), name: newName.trim(), phone: newPhone.trim(), createdAt: new Date().toISOString() };
+    setCustomers(prev => [...prev, cust]);
+    toast("Customer added!"); setAddMode(false); setNewName(""); setNewPhone("");
+  };
+
+  const deleteCustomer = (id) => {
+    setCustomers(prev => prev.filter(c => c.id !== id));
+    setSelected(null); toast("Customer deleted");
+  };
+
+  if (selected) {
+    const txns = getCustTxns(selected.id);
+    const total = getCustTotal(selected.id);
+    return (
+      <div className="space-y-4 pb-24">
+        {confirm && <Confirm msg={`Delete ${selected.name}? This won't delete transaction history.`} onYes={() => { deleteCustomer(confirm); setConfirm(null); }} onNo={() => setConfirm(null)} />}
+        <div className="bg-slate-800 rounded-2xl p-4">
+          <div className="flex items-center gap-3 mb-4">
+            <button onClick={() => setSelected(null)} className="text-amber-400 text-2xl">←</button>
+            <div className="flex-1">
+              <h2 className="text-white font-bold text-lg">{selected.name}</h2>
+              {selected.phone && <p className="text-slate-400 text-sm">{selected.phone}</p>}
+            </div>
+            <button onClick={() => setConfirm(selected.id)} className="text-red-400 hover:text-red-300 text-sm">Delete</button>
+          </div>
+          <div className="bg-slate-700 rounded-xl p-3 flex justify-between">
+            <span className="text-slate-300">Total Purchased</span>
+            <span className="text-amber-400 font-bold">{cur}{total.toFixed(2)}</span>
+          </div>
+        </div>
+        <div className="bg-slate-800 rounded-2xl p-4">
+          <h3 className="text-amber-400 font-bold text-sm uppercase tracking-wider mb-3">Transactions ({txns.length})</h3>
+          <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+            {txns.length === 0 && <p className="text-slate-500 text-center py-4 text-sm">No transactions yet</p>}
+            {txns.map(t => (
+              <div key={t.id} className="bg-slate-700 rounded-xl p-3">
+                <div className="flex justify-between mb-2">
+                  <span className="text-white text-sm font-semibold">{fmtDate(t.timestamp)}</span>
+                  <span className="text-amber-400 font-bold text-sm">{cur}{t.total.toFixed(2)}</span>
+                </div>
+                <p className="text-slate-400 text-xs mb-2">{fmtTime(t.timestamp)} · {t.paymentMethod}</p>
+                {t.items.map(i => (
+                  <div key={i.barcode} className="flex justify-between text-xs text-slate-300">
+                    <span>{i.name} × {i.qty}</span>
+                    <span>{cur}{(i.price * i.qty).toFixed(2)}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 pb-24">
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="text-amber-400 font-bold text-sm uppercase tracking-wider">Customers ({customers.length})</h2>
+          <button onClick={() => setAddMode(!addMode)} className="bg-amber-400 text-black px-4 py-2 rounded-xl text-sm font-bold hover:bg-amber-300">+ Add</button>
+        </div>
+        {addMode && (
+          <div className="space-y-2 mb-3">
+            <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Name *"
+              className="w-full bg-slate-700 text-white rounded-xl px-4 py-2.5 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+            <input value={newPhone} onChange={e => setNewPhone(e.target.value)} placeholder="Phone (optional)"
+              className="w-full bg-slate-700 text-white rounded-xl px-4 py-2.5 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+            <div className="flex gap-2">
+              <button onClick={addCustomer} className="flex-1 bg-emerald-500 text-white py-2 rounded-xl text-sm font-bold">Save</button>
+              <button onClick={() => setAddMode(false)} className="flex-1 bg-slate-700 text-white py-2 rounded-xl text-sm">Cancel</button>
+            </div>
+          </div>
+        )}
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search..."
+          className="w-full bg-slate-700 text-white rounded-xl px-4 py-2.5 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+      </div>
+      <div className="space-y-2">
+        {filtered.length === 0 && <div className="bg-slate-800 rounded-2xl p-6 text-center"><p className="text-slate-500 text-sm">No customers yet</p></div>}
+        {filtered.map(c => (
+          <button key={c.id} onClick={() => setSelected(c)}
+            className="w-full bg-slate-800 rounded-2xl p-4 flex justify-between items-center hover:bg-slate-700 transition-colors">
+            <div className="text-left">
+              <p className="text-white font-semibold">{c.name}</p>
+              {c.phone && <p className="text-slate-400 text-xs mt-0.5">{c.phone}</p>}
+            </div>
+            <div className="text-right">
+              <p className="text-amber-400 font-bold text-sm">{settings.currency}{getCustTotal(c.id).toFixed(2)}</p>
+              <p className="text-slate-400 text-xs">{getCustTxns(c.id).length} orders</p>
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// REPORTS MODULE
+// ============================================================
+function ReportsModule({ store }) {
+  const { transactions, inventory, customers, settings } = store;
+  const [tab, setTab] = useState("daily");
+  const [fromDate, setFromDate] = useState(today());
+  const [toDate, setToDate] = useState(today());
+  const [selCust, setSelCust] = useState("");
+  const [profitFrom, setProfitFrom] = useState("");
+  const [profitTo, setProfitTo] = useState("");
+  const cur = settings.currency;
+
+  const txnsInRange = (from, to) => transactions.filter(t => {
+    const d = t.date || t.timestamp?.slice(0, 10);
+    return (!from || d >= from) && (!to || d <= to);
+  });
+
+  const todayTxns = txnsInRange(today(), today());
+  const rangeTxns = txnsInRange(fromDate, toDate);
+  const custTxns = selCust ? transactions.filter(t => t.customerId === selCust) : [];
+
+  const summary = (txns) => ({
+    total: txns.reduce((s, t) => s + t.total, 0),
+    items: txns.reduce((s, t) => s + t.items.reduce((ss, i) => ss + i.qty, 0), 0),
+    cash: txns.filter(t => t.paymentMethod === "Cash").reduce((s, t) => s + t.total, 0),
+    credit: txns.filter(t => t.paymentMethod === "Credit").reduce((s, t) => s + t.total, 0),
+    upi: txns.filter(t => t.paymentMethod === "UPI").reduce((s, t) => s + t.total, 0),
+  });
+
+  const profitData = () => {
+    const filtered = profitFrom || profitTo ? txnsInRange(profitFrom || "2000-01-01", profitTo || today()) : transactions;
+    const map = {};
+    filtered.forEach(t => {
+      t.items.forEach(i => {
+        if (!map[i.barcode]) {
+          const inv = inventory.find(x => x.barcode === i.barcode);
+          map[i.barcode] = { name: i.name, purchasePrice: inv?.purchasePrice || 0, sellPrice: i.price, qtySold: 0, revenue: 0, cost: 0 };
+        }
+        map[i.barcode].qtySold += i.qty;
+        map[i.barcode].revenue += i.price * i.qty;
+        map[i.barcode].cost += (map[i.barcode].purchasePrice) * i.qty;
+      });
+    });
+    return Object.values(map).map(r => ({ ...r, profit: r.revenue - r.cost }));
+  };
+
+  const exportSalesReport = async (txns, title, dateStr) => {
+    const sm = summary(txns);
+    await exportPDF({
+      shopName: settings.shopName, currency: cur, title, subtitle: dateStr,
+      columns: ["Item", "Qty", `Unit Price (${cur})`, `Total (${cur})`, "Customer", "Payment"],
+      rows: txns.flatMap(t => t.items.map(i => [i.name, i.qty, i.price.toFixed(2), (i.price * i.qty).toFixed(2), t.customerName, t.paymentMethod])),
+      summary: [
+        `Total Sales: ${cur}${sm.total.toFixed(2)}`, `Items Sold: ${sm.items}`,
+        `Cash: ${cur}${sm.cash.toFixed(2)}  Credit: ${cur}${sm.credit.toFixed(2)}  UPI: ${cur}${sm.upi.toFixed(2)}`,
+      ],
+    });
+  };
+
+  const exportProfitReport = async () => {
+    const data = profitData();
+    const totalProfit = data.reduce((s, r) => s + r.profit, 0);
+    await exportPDF({
+      shopName: settings.shopName, currency: cur, title: "Profit Report",
+      subtitle: profitFrom && profitTo ? `${profitFrom} to ${profitTo}` : "All Time",
+      columns: ["Item", `Purchase (${cur})`, `Sell (${cur})`, "Qty", `Revenue (${cur})`, `Cost (${cur})`, `Profit (${cur})`],
+      rows: [...data.map(r => [r.name, r.purchasePrice.toFixed(2), r.sellPrice.toFixed(2), r.qtySold, r.revenue.toFixed(2), r.cost.toFixed(2), r.profit.toFixed(2)]),
+        ["TOTAL", "", "", data.reduce((s, r) => s + r.qtySold, 0), data.reduce((s, r) => s + r.revenue, 0).toFixed(2), data.reduce((s, r) => s + r.cost, 0).toFixed(2), totalProfit.toFixed(2)]
+      ],
+      summary: [`Total Profit: ${cur}${totalProfit.toFixed(2)}`],
+    });
+  };
+
+  const exportCustReport = async () => {
+    const cust = customers.find(c => c.id === selCust);
+    const total = custTxns.reduce((s, t) => s + t.total, 0);
+    await exportPDF({
+      shopName: settings.shopName, currency: cur,
+      title: `Customer Report: ${cust?.name}`,
+      columns: ["Date", "Item", "Qty", `Price (${cur})`, `Total (${cur})`, "Payment"],
+      rows: custTxns.flatMap(t => t.items.map(i => [fmtDate(t.timestamp), i.name, i.qty, i.price.toFixed(2), (i.price * i.qty).toFixed(2), t.paymentMethod])),
+      summary: [`Total Purchased: ${cur}${total.toFixed(2)}`, `Transactions: ${custTxns.length}`],
+    });
+  };
+
+  const SummaryCard = ({ label, value, color }) => (
+    <div className="bg-slate-700 rounded-xl p-3 text-center">
+      <p className="text-slate-400 text-xs mb-1">{label}</p>
+      <p className={`font-bold text-sm ${color || "text-white"}`}>{value}</p>
+    </div>
+  );
+
+  const TxnTable = ({ txns }) => (
+    <div className="space-y-2 max-h-64 overflow-y-auto">
+      {txns.length === 0 && <p className="text-slate-500 text-center py-4 text-sm">No transactions found</p>}
+      {txns.map(t => (
+        <div key={t.id} className="bg-slate-700 rounded-xl p-3">
+          <div className="flex justify-between mb-1">
+            <span className="text-white text-sm font-semibold">{fmtDate(t.timestamp)}</span>
+            <span className="text-amber-400 font-bold text-sm">{cur}{t.total.toFixed(2)}</span>
+          </div>
+          <p className="text-slate-400 text-xs mb-2">{t.customerName} · {t.paymentMethod}</p>
+          {t.items.map(i => (
+            <div key={i.barcode} className="flex justify-between text-xs text-slate-300">
+              <span>{i.name} × {i.qty}</span>
+              <span>{cur}{(i.price * i.qty).toFixed(2)}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="space-y-4 pb-24">
+      <div className="flex gap-1 bg-slate-800 rounded-2xl p-1">
+        {[["daily", "Daily"], ["range", "Range"], ["customer", "Customer"], ["profit", "Profit"]].map(([k, l]) => (
+          <button key={k} onClick={() => setTab(k)}
+            className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all ${tab === k ? "bg-amber-400 text-black" : "text-slate-400 hover:text-white"}`}>{l}</button>
+        ))}
+      </div>
+
+      {tab === "daily" && (
+        <div className="bg-slate-800 rounded-2xl p-4 space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="text-amber-400 font-bold text-sm uppercase tracking-wider">Today's Sales</h2>
+            <button onClick={() => exportSalesReport(todayTxns, "Daily Sales Report", `Date: ${today()}`)}
+              className="bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-400">📄 PDF</button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {(() => { const s = summary(todayTxns); return (<>
+              <SummaryCard label="Total Sales" value={`${cur}${s.total.toFixed(2)}`} color="text-amber-400" />
+              <SummaryCard label="Items Sold" value={s.items} />
+              <SummaryCard label="Transactions" value={todayTxns.length} />
+              <SummaryCard label="Cash" value={`${cur}${s.cash.toFixed(2)}`} color="text-emerald-400" />
+              <SummaryCard label="Credit" value={`${cur}${s.credit.toFixed(2)}`} color="text-blue-400" />
+              <SummaryCard label="UPI" value={`${cur}${s.upi.toFixed(2)}`} color="text-purple-400" />
+            </>); })()}
+          </div>
+          <TxnTable txns={todayTxns} />
+        </div>
+      )}
+
+      {tab === "range" && (
+        <div className="bg-slate-800 rounded-2xl p-4 space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="text-amber-400 font-bold text-sm uppercase tracking-wider">Date Range</h2>
+            <button onClick={() => exportSalesReport(rangeTxns, "Sales Report", `${fromDate} to ${toDate}`)}
+              className="bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-400">📄 PDF</button>
+          </div>
+          <div className="flex gap-2">
+            <div className="flex-1">
+              <label className="text-slate-400 text-xs">From</label>
+              <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)}
+                className="w-full bg-slate-700 text-white rounded-xl px-3 py-2 text-sm border border-slate-600 focus:border-amber-400 outline-none mt-1" />
+            </div>
+            <div className="flex-1">
+              <label className="text-slate-400 text-xs">To</label>
+              <input type="date" value={toDate} onChange={e => setToDate(e.target.value)}
+                className="w-full bg-slate-700 text-white rounded-xl px-3 py-2 text-sm border border-slate-600 focus:border-amber-400 outline-none mt-1" />
+            </div>
+          </div>
+          {(() => { const s = summary(rangeTxns); return (
+            <div className="grid grid-cols-3 gap-2">
+              <SummaryCard label="Total" value={`${cur}${s.total.toFixed(2)}`} color="text-amber-400" />
+              <SummaryCard label="Items" value={s.items} />
+              <SummaryCard label="Orders" value={rangeTxns.length} />
+            </div>
+          ); })()}
+          <TxnTable txns={rangeTxns} />
+        </div>
+      )}
+
+      {tab === "customer" && (
+        <div className="bg-slate-800 rounded-2xl p-4 space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="text-amber-400 font-bold text-sm uppercase tracking-wider">Customer Report</h2>
+            {selCust && <button onClick={exportCustReport}
+              className="bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-400">📄 PDF</button>}
+          </div>
+          <select value={selCust} onChange={e => setSelCust(e.target.value)}
+            className="w-full bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none">
+            <option value="">Select customer...</option>
+            {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          {selCust && (() => {
+            const total = custTxns.reduce((s, t) => s + t.total, 0);
+            return (
+              <div>
+                <div className="grid grid-cols-2 gap-2 mb-3">
+                  <SummaryCard label="Total Spent" value={`${cur}${total.toFixed(2)}`} color="text-amber-400" />
+                  <SummaryCard label="Orders" value={custTxns.length} />
+                </div>
+                <TxnTable txns={custTxns} />
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {tab === "profit" && (
+        <div className="bg-slate-800 rounded-2xl p-4 space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="text-amber-400 font-bold text-sm uppercase tracking-wider">Profit Report</h2>
+            <button onClick={exportProfitReport}
+              className="bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-400">📄 PDF</button>
+          </div>
+          <div className="flex gap-2">
+            <div className="flex-1">
+              <label className="text-slate-400 text-xs">From</label>
+              <input type="date" value={profitFrom} onChange={e => setProfitFrom(e.target.value)}
+                className="w-full bg-slate-700 text-white rounded-xl px-3 py-2 text-sm border border-slate-600 focus:border-amber-400 outline-none mt-1" />
+            </div>
+            <div className="flex-1">
+              <label className="text-slate-400 text-xs">To</label>
+              <input type="date" value={profitTo} onChange={e => setProfitTo(e.target.value)}
+                className="w-full bg-slate-700 text-white rounded-xl px-3 py-2 text-sm border border-slate-600 focus:border-amber-400 outline-none mt-1" />
+            </div>
+          </div>
+          {(() => {
+            const data = profitData();
+            const totalProfit = data.reduce((s, r) => s + r.profit, 0);
+            return (
+              <div>
+                <div className="grid grid-cols-3 gap-2 mb-3">
+                  <SummaryCard label="Total Profit" value={`${cur}${totalProfit.toFixed(2)}`} color={totalProfit >= 0 ? "text-emerald-400" : "text-red-400"} />
+                  <SummaryCard label="Items" value={data.length} />
+                  <SummaryCard label="Revenue" value={`${cur}${data.reduce((s, r) => s + r.revenue, 0).toFixed(2)}`} color="text-amber-400" />
+                </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {data.length === 0 && <p className="text-slate-500 text-center py-4 text-sm">No data</p>}
+                  {data.map((r, i) => (
+                    <div key={i} className="bg-slate-700 rounded-xl p-3">
+                      <div className="flex justify-between mb-1">
+                        <p className="text-white text-sm font-semibold">{r.name}</p>
+                        <p className={`font-bold text-sm ${r.profit >= 0 ? "text-emerald-400" : "text-red-400"}`}>{cur}{r.profit.toFixed(2)}</p>
+                      </div>
+                      <div className="flex gap-3 text-xs text-slate-400">
+                        <span>Sold: {r.qtySold}</span>
+                        <span>Rev: {cur}{r.revenue.toFixed(2)}</span>
+                        <span>Cost: {cur}{r.cost.toFixed(2)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// SETTINGS MODULE
+// ============================================================
+function SettingsModule({ store, toast }) {
+  const { settings, setSettings, setInventory, setCustomers, setTransactions, setReturns } = store;
+  const [shopName, setShopName] = useState(settings.shopName);
+  const [currency, setCurrency] = useState(settings.currency);
+  const [confirm, setConfirm] = useState(false);
+
+  const save = () => {
+    setSettings({ shopName: shopName.trim() || "My Shop", currency: currency.trim() || "₹" });
+    toast("Settings saved!");
+  };
+
+  const clearAll = () => {
+    ["inv_inventory", "inv_customers", "inv_transactions", "inv_returns", "inv_settings"].forEach(k => localStorage.removeItem(k));
+    setInventory([]); setCustomers([]); setTransactions([]); setReturns([]);
+    setSettings(INIT.settings); setShopName(INIT.settings.shopName); setCurrency(INIT.settings.currency);
+    toast("All data cleared!", "info"); setConfirm(false);
+  };
+
+  return (
+    <div className="space-y-4 pb-24">
+      {confirm && <Confirm msg="Clear ALL data? This cannot be undone!" onYes={clearAll} onNo={() => setConfirm(false)} />}
+      <div className="bg-slate-800 rounded-2xl p-4 space-y-4">
+        <h2 className="text-amber-400 font-bold text-sm uppercase tracking-wider">Shop Settings</h2>
+        <div>
+          <label className="text-slate-400 text-xs mb-1 block">Shop Name</label>
+          <input value={shopName} onChange={e => setShopName(e.target.value)}
+            className="w-full bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+        </div>
+        <div>
+          <label className="text-slate-400 text-xs mb-1 block">Currency Symbol</label>
+          <input value={currency} onChange={e => setCurrency(e.target.value)} maxLength={3}
+            className="w-full bg-slate-700 text-white rounded-xl px-4 py-3 text-sm border border-slate-600 focus:border-amber-400 outline-none" />
+        </div>
+        <button onClick={save} className="w-full bg-amber-400 text-black py-3 rounded-xl font-bold hover:bg-amber-300">Save Settings</button>
+      </div>
+      <div className="bg-slate-800 rounded-2xl p-4">
+        <h2 className="text-red-400 font-bold text-sm uppercase tracking-wider mb-3">Danger Zone</h2>
+        <button onClick={() => setConfirm(true)}
+          className="w-full bg-red-500/20 border border-red-500/50 text-red-400 py-3 rounded-xl font-bold hover:bg-red-500/30 text-sm">
+          🗑 Clear All Data
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// MAIN APP
+// ============================================================
+export default function App() {
+  const store = useStore();
+  const { toasts, toast } = useToast();
+  const [tab, setTab] = useState("sell");
+
+  const tabs = [
+    { id: "sell", icon: "🛒", label: "Sell" },
+    { id: "stock", icon: "📦", label: "Stock" },
+    { id: "returns", icon: "🔄", label: "Returns" },
+    { id: "customers", icon: "👥", label: "Customers" },
+    { id: "reports", icon: "📊", label: "Reports" },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-900 text-white" style={{ fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;900&display=swap');
+        @keyframes slide-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-slide-in { animation: slide-in 0.2s ease-out; }
+        * { -webkit-tap-highlight-color: transparent; }
+        ::-webkit-scrollbar { width: 4px; } ::-webkit-scrollbar-track { background: transparent; } ::-webkit-scrollbar-thumb { background: #475569; border-radius: 2px; }
+      `}</style>
+
+      <Toast toasts={toasts} />
+
+      {/* Header */}
+      <div className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
+        <div className="flex items-center justify-between px-4 py-3 max-w-lg mx-auto">
+          <div className="flex items-center gap-2">
+            <span className="text-2xl">🏪</span>
+            <div>
+              <p className="text-white font-black text-base leading-none">{store.settings.shopName}</p>
+              <p className="text-slate-500 text-xs">{tabs.find(t => t.id === tab)?.label}</p>
+            </div>
+          </div>
+          <button onClick={() => setTab("settings")}
+            className={`text-xl p-2 rounded-xl ${tab === "settings" ? "bg-amber-400 text-black" : "text-slate-400 hover:text-white"}`}>⚙️</button>
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="max-w-lg mx-auto px-4 pt-4">
+        {tab === "sell" && <SellModule store={store} toast={toast} />}
+        {tab === "stock" && <StockModule store={store} toast={toast} />}
+        {tab === "returns" && <ReturnsModule store={store} toast={toast} />}
+        {tab === "customers" && <CustomersModule store={store} toast={toast} />}
+        {tab === "reports" && <ReportsModule store={store} />}
+        {tab === "settings" && <SettingsModule store={store} toast={toast} />}
+      </div>
+
+      {/* Bottom Nav */}
+      <div className="fixed bottom-0 left-0 right-0 bg-slate-900/98 backdrop-blur border-t border-slate-800 z-30">
+        <div className="flex max-w-lg mx-auto">
+          {tabs.map(t => (
+            <button key={t.id} onClick={() => setTab(t.id)}
+              className={`flex-1 flex flex-col items-center py-3 gap-0.5 transition-all ${tab === t.id ? "text-amber-400" : "text-slate-500 hover:text-slate-300"}`}>
+              <span className="text-xl">{t.icon}</span>
+              <span className="text-[10px] font-semibold">{t.label}</span>
+              {tab === t.id && <span className="w-1 h-1 bg-amber-400 rounded-full" />}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
